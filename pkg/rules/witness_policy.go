@@ -10,28 +10,30 @@ import (
 	"os"
 	"strings"
 
-	"github.com/davecgh/go-spew/spew"
-	ociv1 "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/regclient/regclient/regclient"
-	"github.com/regclient/regclient/regclient/manifest"
-	"github.com/regclient/regclient/regclient/types"
+	witness_dev "github.com/in-toto/go-witness"
+	"github.com/in-toto/go-witness/cryptoutil"
+	"github.com/in-toto/go-witness/dsse"
+	"github.com/in-toto/go-witness/log"
+	"github.com/in-toto/go-witness/source"
+	"github.com/regclient/regclient"
+	"github.com/regclient/regclient/config"
+	"github.com/regclient/regclient/types/manifest"
+	"github.com/regclient/regclient/types/platform"
+	"github.com/regclient/regclient/types/ref"
+
+	// "github.com/sigstore/rekor/pkg/api"
 	"github.com/testifysec/judge-k8s/cmd/options"
-	witness "github.com/testifysec/witness/pkg"
-	"github.com/testifysec/witness/pkg/cryptoutil"
-	"github.com/testifysec/witness/pkg/dsse"
-	"github.com/testifysec/witness/pkg/log"
-	"github.com/testifysec/witness/pkg/rekor"
 
 	// imported so their init functions run
-	_ "github.com/testifysec/witness/pkg/attestation/aws-iid"
-	_ "github.com/testifysec/witness/pkg/attestation/commandrun"
-	_ "github.com/testifysec/witness/pkg/attestation/environment"
-	_ "github.com/testifysec/witness/pkg/attestation/gcp-iit"
-	_ "github.com/testifysec/witness/pkg/attestation/git"
-	_ "github.com/testifysec/witness/pkg/attestation/gitlab"
-	_ "github.com/testifysec/witness/pkg/attestation/jwt"
-	_ "github.com/testifysec/witness/pkg/attestation/maven"
-	_ "github.com/testifysec/witness/pkg/attestation/oci"
+	_ "github.com/in-toto/go-witness/attestation/aws-iid"
+	_ "github.com/in-toto/go-witness/attestation/commandrun"
+	_ "github.com/in-toto/go-witness/attestation/environment"
+	_ "github.com/in-toto/go-witness/attestation/gcp-iit"
+	_ "github.com/in-toto/go-witness/attestation/git"
+	_ "github.com/in-toto/go-witness/attestation/gitlab"
+	_ "github.com/in-toto/go-witness/attestation/jwt"
+	_ "github.com/in-toto/go-witness/attestation/maven"
+	_ "github.com/in-toto/go-witness/attestation/oci"
 )
 
 func init() {
@@ -39,12 +41,14 @@ func init() {
 }
 
 type WitnessPolicy struct {
-	Manifest    manifest.Manifest
-	rekorServer string
-	Envelopes   []dsse.Envelope
-	RegClient   regclient.RegClient
-	Policy      []byte
-	PublicKey   []byte
+	Manifest manifest.Manifest
+	// rekorServer string
+	Envelopes    []dsse.Envelope
+	RegClient    *regclient.RegClient
+	Policy       []byte
+	PublicKey    []byte
+	Artifact     string   // e.g., pods.json
+	Attestations []string // e.g., []{"k8s-att.json"}
 }
 
 func New(o *options.ServeOptions) (*WitnessPolicy, error) {
@@ -78,38 +82,49 @@ func New(o *options.ServeOptions) (*WitnessPolicy, error) {
 	}
 
 	wp.Policy = b
+	wp.Artifact = o.ArtifactFile
+	wp.Attestations = o.AttestationFiles
 
-	wp.RegClient = regclient.NewRegClient()
-
-	wp.rekorServer = o.RekorServer
+	log.Info("Initializing Registry Client...")
+	// wp.RegClient = regclient.NewRegClient()
+	// wp.RegClient = regclient.New()
+	wp.RegClient = regclient.New(
+		regclient.WithConfigHost(config.Host{
+			Name: "k3d-myregistry:5000",
+			TLS:  config.TLSDisabled, // disables HTTPS
+			// DNS:  []string{"k3d-myregistry"},
+		}),
+	)
+	// wp.rekorServer = o.RekorServer
 	return wp, nil
 }
 
 func (wp *WitnessPolicy) Verify(imageRef string) ([]string, error) {
+	log.Info("witness policy verify")
 	m, err := wp.getManifest(imageRef)
 	if err != nil {
 		fmt.Printf("failed to get manifest: %v\n", err)
 		return nil, fmt.Errorf("failed to get manifest: %v", err)
 	}
 
-	configDigest, err := m.GetConfigDigest()
+	digest, err := m.GetConfigDigest()
 	if err != nil {
 		fmt.Printf("failed to get config digest: %v\n", err)
 		return nil, fmt.Errorf("failed to get config digest: %v", err)
 	}
+	log.Info(digest.String())
 
-	err = wp.getRekorEntries(configDigest.String())
-	if err != nil {
-		fmt.Printf("failed to get rekor entries: %v=n", err)
-		return nil, fmt.Errorf("failed to get rekor entries: %v", err)
-	}
-
-	err = wp.doesPassWitnessPolicy()
+	// err = wp.getRekorEntries(configDigest.String())
+	// if err != nil {
+	// 	fmt.Printf("failed to get rekor entries: %v=n", err)
+	// 	return nil, fmt.Errorf("failed to get rekor entries: %v", err)
+	// }
+	err = wp.doesPassWitnessPolicy(digest.String())
 	if err != nil {
 		fmt.Printf("failed to pass witness policy: %v\n", err)
 		return []string{}, err
 	}
-
+	log.Info("witness policy: all checked passed")
 	//Passes all checks
 	return []string{}, nil
 
@@ -117,21 +132,30 @@ func (wp *WitnessPolicy) Verify(imageRef string) ([]string, error) {
 
 func (wp *WitnessPolicy) getManifest(imageRef string) (manifest.Manifest, error) {
 	ctx := context.Background()
+	log.Info("into the getManifest!")
+	// Replace localhost with cluster registry
+	imageRef = strings.Replace(imageRef, "localhost:34751", "k3d-myregistry:5000", 1)
 
-	r, err := types.NewRef(imageRef)
+	r, err := ref.New(imageRef)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ref: %v", err)
 	}
+	fmt.Println(r.Digest)
+	fmt.Println(r.Repository)
+	fmt.Println(r)
 
 	manifest, err := wp.RegClient.ManifestGet(ctx, r)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get manifest: %v", err)
-
 	}
 
 	if manifest.IsList() {
 
-		plat := ociv1.Platform{
+		// plat := ociv1.Platform{
+		// 	Architecture: "amd64",
+		// 	OS:           "linux",
+		// }
+		plat := platform.Platform{
 			Architecture: "amd64",
 			OS:           "linux",
 		}
@@ -140,6 +164,10 @@ func (wp *WitnessPolicy) getManifest(imageRef string) (manifest.Manifest, error)
 		if err != nil {
 			return nil, err
 		}
+		fmt.Println(desc.ArtifactType)
+		fmt.Println(desc.URLs)
+		fmt.Println(desc.Digest.String())
+		fmt.Println(desc)
 
 		r.Digest = desc.Digest.String()
 		manifest, err = wp.RegClient.ManifestGet(ctx, r)
@@ -147,58 +175,94 @@ func (wp *WitnessPolicy) getManifest(imageRef string) (manifest.Manifest, error)
 			return nil, err
 		}
 	}
-
+	log.Info("returning from getManifest")
 	return manifest, nil
 }
 
-func (wp *WitnessPolicy) getRekorEntries(containerID string) error {
-	ds := cryptoutil.DigestSet{}
-	containerID = strings.Replace(containerID, "sha256:", "", -1)
-	ds[crypto.SHA256] = containerID
-	fmt.Printf("looking up rekor entry for container id: %v", containerID)
+// func (wp *WitnessPolicy) getRekorEntries(containerID string) error {
+// 	ds := cryptoutil.DigestSet{}
+// 	containerID = strings.Replace(containerID, "sha256:", "", -1)
+// 	ds[crypto.SHA256] = containerID
+// 	fmt.Printf("looking up rekor entry for container id: %v", containerID)
 
-	entries, err := loadEnvelopesFromRekor(wp.rekorServer, ds)
+// 	entries, err := loadEnvelopesFromRekor(wp.rekorServer, ds)
 
-	if err != nil {
-		return fmt.Errorf("failed to get rekor entries: %v", err)
-	}
+// 	if err != nil {
+// 		return fmt.Errorf("failed to get rekor entries: %v", err)
+// 	}
 
-	if len(entries) == 0 {
-		fmt.Printf("No entries found for ContainerID: %s", containerID)
-		return fmt.Errorf("no entries found")
-	}
+// 	if len(entries) == 0 {
+// 		fmt.Printf("No entries found for ContainerID: %s", containerID)
+// 		return fmt.Errorf("no entries found")
+// 	}
 
-	wp.Envelopes = entries
+// 	wp.Envelopes = entries
 
-	return nil
+// 	return nil
 
-}
+// }
 
-func (wp *WitnessPolicy) doesPassWitnessPolicy() error {
+func (wp *WitnessPolicy) doesPassWitnessPolicy(digestStr string) error {
+	log.Info("into the doesPassWitnessPolicy")
 	policyEnvelope := dsse.Envelope{}
 	err := json.Unmarshal(wp.Policy, &policyEnvelope)
 
 	if err != nil {
-
 		return fmt.Errorf("failed to unmarshal policy: %v", err)
 	}
 
 	pubKeyReader := strings.NewReader(string(wp.PublicKey))
-
+	log.Info("pubKeyReader")
 	verifier, err := cryptoutil.NewVerifierFromReader(pubKeyReader)
 	if err != nil {
 		return fmt.Errorf("failed to load key: %v", err)
 	}
+	var collectionSource source.Sourcer
+	memSource := source.NewMemorySource()
+	// collectionSource = memSource
+	// collectionSource = source.NewMultiSource(collectionSource)
+	// Load each DSSE envelope into the memory source
+	// for i, env := range wp.Envelopes {
+	// 	ref := fmt.Sprintf("envelope-%d", i)
+	// 	if err := memSource.LoadEnvelope(ref, env); err != nil {
+	// 		return fmt.Errorf("failed to load envelope %d: %v", i, err)
+	// 	}
+	// }
+	for _, attPath := range wp.Attestations {
+		if err := memSource.LoadFile(attPath); err != nil {
+			return fmt.Errorf("failed to load attestation file %s: %v", attPath, err)
+		}
+		log.Infof("Loaded attestation: %s", attPath)
+	}
+	collectionSource = source.NewMultiSource(memSource)
 
-	veropt := witness.VerifyWithCollectionEnvelopes(wp.Envelopes)
-	spew.Dump(veropt)
+	// Parse the digest
+	digestParts := strings.SplitN(digestStr, ":", 2)
+	if len(digestParts) != 2 {
+		return fmt.Errorf("invalid digest format: %s", digestStr)
+	}
 
-	reason := witness.Verify(policyEnvelope, []cryptoutil.Verifier{verifier}, veropt)
+	subjectDigest := digestParts[1]
+	subjects := []cryptoutil.DigestSet{
+		{
+			cryptoutil.DigestValue{
+				Hash:   crypto.SHA256,
+				GitOID: false,
+			}: subjectDigest,
+		},
+	}
+	// veropt := witness_dev.VerifyWithCollectionEnvelopes(wp.Envelopes)
+	// spew.Dump(veropt)
+	ctx := context.Background()
+	log.Info("witness_dev.Verify")
 
-	if reason == nil {
+	reason, err := witness_dev.Verify(ctx, policyEnvelope, []cryptoutil.Verifier{verifier},
+		witness_dev.VerifyWithSubjectDigests(subjects),
+		witness_dev.VerifyWithCollectionSource(collectionSource),
+	)
+	if err != nil {
 
-		//Policy Passed
-		return nil
+		return fmt.Errorf("policy failed to verify: %v %v", reason, err)
 	}
 
 	keyid, err := verifier.KeyID()
@@ -223,29 +287,29 @@ func (wp *WitnessPolicy) doesPassWitnessPolicy() error {
 	return fmt.Errorf("policy failed to verify: %v", reason)
 }
 
-func loadEnvelopesFromRekor(rekorServer string, artifactDigestSet cryptoutil.DigestSet) ([]dsse.Envelope, error) {
-	envelopes := make([]dsse.Envelope, 0)
-	rc, err := rekor.New(rekorServer)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get initialize Rekor client: %w", err)
-	}
+// func loadEnvelopesFromRekor(rekorServer string, artifactDigestSet cryptoutil.DigestSet) ([]dsse.Envelope, error) {
+// 	envelopes := make([]dsse.Envelope, 0)
+// 	rc, err := rekor.New(rekorServer)
+// 	if err != nil {
+// 		return nil, fmt.Errorf("failed to get initialize Rekor client: %w", err)
+// 	}
 
-	entries, err := rc.FindEntriesBySubject(artifactDigestSet)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find any entries in rekor: %w", err)
-	}
+// 	entries, err := rc.FindEntriesBySubject(artifactDigestSet)
+// 	if err != nil {
+// 		return nil, fmt.Errorf("failed to find any entries in rekor: %w", err)
+// 	}
 
-	for _, entry := range entries {
-		env, err := rekor.ParseEnvelopeFromEntry(entry)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse dsse envelope from rekor entry: %w", err)
-		}
+// 	for _, entry := range entries {
+// 		env, err := rekor.ParseEnvelopeFromEntry(entry)
+// 		if err != nil {
+// 			return nil, fmt.Errorf("failed to parse dsse envelope from rekor entry: %w", err)
+// 		}
 
-		envelopes = append(envelopes, env)
-	}
+// 		envelopes = append(envelopes, env)
+// 	}
 
-	return envelopes, nil
-}
+// 	return envelopes, nil
+// }
 
 type logger struct{}
 

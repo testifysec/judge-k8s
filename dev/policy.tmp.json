@@ -1,0 +1,37 @@
+{
+  "expires": "2027-12-17T23:57:40-05:00",
+  "steps": {
+    "build": {
+      "name": "build",
+      "attestations": [
+        {
+          "type": "https://witness.dev/attestations/material/v0.1",
+          "regopolicies": []
+        },
+        {
+          "type": "https://witness.dev/attestations/command-run/v0.1",
+          "regopolicies": []
+        },
+        {
+          "type": "https://witness.dev/attestations/product/v0.1",
+          "regopolicies": []
+        },
+        {
+          "type": "https://witness.dev/attestations/k8smanifest/v0.2",
+          "regopolicies": []
+        }
+      ],
+      "functionaries": [
+        {
+          "publickeyid": "b1488798c9e39ac3f019cb5223a4a595da5596a448fdfec11e94d552853fe9f4"
+        }
+      ]
+    }
+  },
+  "publickeys": {
+    "b1488798c9e39ac3f019cb5223a4a595da5596a448fdfec11e94d552853fe9f4": {
+      "keyid": "b1488798c9e39ac3f019cb5223a4a595da5596a448fdfec11e94d552853fe9f4",
+      "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQU5GMFBaQjBmU2xmYnJZZHcwTStDY1hzeG5KSlE3NE9TSjlpeExkUUR3T289Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo="
+    }
+  }
+}

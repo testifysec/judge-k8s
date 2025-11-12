@@ -35,35 +35,43 @@ spec:
         app: judge-k8s-webhook
     spec:
       containers:
-      - name: judge-k8s-webhook
-        image: "skaffold-dev:34751/judge-k8s"
-        command:
-          - "judge-k8s"
-          - "serve"
-        args:
-          - "--cert=/run/secrets/tls/tls.crt"
-          - "--key=/run/secrets/tls/tls.key"
-          - "--policy=/run/witness-policy/witness-policy.json"
-          - "--port=1323"
-          - "--b64-public-key=/run/witness-policy/public-key.pem.b64"
-          - "--rekor-server=http://rekor-server.default.svc.cluster.local:8077"
-        volumeMounts:
-        - name: webhook-tls-certs
-          mountPath: /run/secrets/tls
-          readOnly: true
-        - name: witness-policy
-          mountPath: /run/witness-policy
-          readOnly: true
-        ports:
-        - name: http
-          containerPort: 1323
+        - name: judge-k8s-webhook
+          image: "skaffold-dev:34751/judge-k8s"
+          command:
+            - "judge-k8s"
+            - "serve"
+          args:
+            - "--cert=/run/secrets/tls/tls.crt"
+            - "--key=/run/secrets/tls/tls.key"
+            - "--policy=/run/witness-policy/witness-policy.json"
+            - "--port=1323"
+            - "--b64-public-key=/run/witness-policy/public-key.pem.b64"
+            - "--attestations=/data/attestation.json"
+            - "--artifactfile=/data/pods.json"
+            # - "--rekor-server=http://rekor-server.default.svc.cluster.local:8077"
+          volumeMounts:
+            - name: webhook-tls-certs
+              mountPath: /run/secrets/tls
+              readOnly: true
+            - name: witness-policy
+              mountPath: /run/witness-policy
+              readOnly: true
+            - name: attestation-storage
+              mountPath: /data
+              readOnly: true
+          ports:
+            - name: http
+              containerPort: 1323
       volumes:
-      - name: webhook-tls-certs
-        secret:
-          secretName: webhook-server-tls
-      - name: witness-policy
-        configMap:
-          name: witness-policy
+        - name: webhook-tls-certs
+          secret:
+            secretName: webhook-server-tls
+        - name: witness-policy
+          configMap:
+            name: witness-policy
+        - name: attestation-storage
+          persistentVolumeClaim:
+            claimName: attestation-pvc
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
@@ -75,7 +83,7 @@ webhooks:
     admissionReviewVersions:
       - "v1"
       - "v1beta1"
-    failurePolicy: Fail
+    failurePolicy: Ignore
     sideEffects: None
     rules:
       - operations: ["CREATE"]
@@ -84,7 +92,8 @@ webhooks:
         resources: ["pods"]
         scope: "Namespaced"
     clientConfig:
-      caBundle: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURQekNDQWllZ0F3SUJBZ0lVQ2Z1Tzg2Q3J2UEM0V0ZURW5wbzVQVDRxbmZZd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0x6RXRNQ3NHQTFVRUF3d2tRV1J0YVhOemFXOXVJRU52Ym5SeWIyeHNaWElnVjJWaWFHOXZheUJFWlcxdgpJRU5CTUI0WERUSXlNREl4TVRJeE1UZzFNRm9YRFRJeU1ETXhNekl4TVRnMU1Gb3dMekV0TUNzR0ExVUVBd3drClFXUnRhWE56YVc5dUlFTnZiblJ5YjJ4c1pYSWdWMlZpYUc5dmF5QkVaVzF2SUVOQk1JSUJJakFOQmdrcWhraUcKOXcwQkFRRUZBQU9DQVE4QU1JSUJDZ0tDQVFFQW4wempZTGdjNERZdU1uUTBlaVJncTVlbGQyTXNhYXczL1VkcApTbmlyRmg4ZDFHeWoxUS82c0RFaENtQ2VaaFovZ1d3MXk3R200bXdWNEdrOGwrWkhkMk9tM2FtVDFJMmJXZmpGCm9raHJBWmJuVnVPbzRFYmFYUnVrd0tUUUdiUGZ0TGVwS0t6eXVNalA1bTJxYlhIZVF3dHNPbHNoKzhNN3AvMzcKYUdjMmZnR2tTU3dSZnVtMms1WjQxM3h0Q29UMGpRL2tXUSsvQzdNT0tZSmthc05hVVZhbE9iWVZRSEZUdTFweQorOVVFU0JkWVg4anJKd01FeEoxOW5ORDd2NHRuK3pwVGF1N3NzSkRhTEdrU2lUb2tOS0ZSZ3ZkUndQZk5WNnJMCkF4V05mdVVwZGFWNDh0c05rUFRRM05RYzEvWGtVdUxBUm16a0pTeUFOa1ZzeVlhcGNRSURBUUFCbzFNd1VUQWQKQmdOVkhRNEVGZ1FVSkh4aUtXK3NGLyttcnJlMEVNaUplZGVxc3BZd0h3WURWUjBqQkJnd0ZvQVVKSHhpS1crcwpGLyttcnJlMEVNaUplZGVxc3BZd0R3WURWUjBUQVFIL0JBVXdBd0VCL3pBTkJna3Foa2lHOXcwQkFRc0ZBQU9DCkFRRUFPQ25zN1RqaGFHcWpzdDJ6eVJGM0JjUlV0djlhWHRlNUxlOVpFQ0FWK082bjFnTDRBZEE1NjFOY0ZuWFEKdkRjOG9zMFJHUmhQc2lDNTJzZlNpeWgxYm5PMkNoY3hNVTMzaXZDZG5DVlcwL2xxTmdTZFpwcm5NUllhSzRPegowbjR2ODNVRjBBWDVMZFQ3d0VJM05sWTVEUG1UY3lCTlRnMFVBSStlS3VwWFdSQkxrbVZleWZhS2pyeFNkSE4yCmJRVXRYaEx1MDc5WUl6aGVUL1NHeWFLUnlXeEZSd3djMW8wTjhVSENXRjdpdmVGMmNqeWRlNWd4TEJQNUhpbW8KUDZmN2g5Vm9ubCsrcmxSVFFoOHhWZ1FkdkhTOTVYVFNVUkdaWFBEcStmUjNQMjRTOTdMVzlyaFdUcjdYQlRZTQo3MDN0L2hobWg2cFhydit1QklwSEl4YkZjZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+      caBundle: |
+        LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURQekNDQWllZ0F3SUJBZ0lVUWdDYUNzRk9acERCS1JnV3l1TC8wcnFrNXhBd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0x6RXRNQ3NHQTFVRUF3d2tRV1J0YVhOemFXOXVJRU52Ym5SeWIyeHNaWElnVjJWaWFHOXZheUJFWlcxdgpJRU5CTUI0WERUSTFNVEV4TWpJd01ERXpOMW9YRFRJMU1USXhNakl3TURFek4xb3dMekV0TUNzR0ExVUVBd3drClFXUnRhWE56YVc5dUlFTnZiblJ5YjJ4c1pYSWdWMlZpYUc5dmF5QkVaVzF2SUVOQk1JSUJJakFOQmdrcWhraUcKOXcwQkFRRUZBQU9DQVE4QU1JSUJDZ0tDQVFFQXZvZWZxcXo3dER2SlNqdjFXQ2pFM1paTk4xellrU1k2QkFKSQpOVXREM0V0ZUhxNzFWRUZUVC9vSVFaWFdWMGFBQ0VtSEhwOFBHTENCck51MWt1WEc4S0pzb0pTUG1oR1VVUW5OCkprTVF0NW50MlQvekUwZG5abHdvN21QVFA1QzVEN09nTXpheFN1YjJsdk1OTTVIc2toY2RXUkZHWlZHZHBjcCsKRGQydjVQZkZNQ2tkRkxjNkhzeTFyR3p2QnJndXFFOEVVVjJDcjR1aXRpNFM3RW5mK2R6cUcrdEZ1ZGNteHJRSgprTVdNYnJOSVVyT0h0dHJjaXRKUjVhYTg4cENpSnNLaC9NNFNPWDJVZEhlNzljUXRNaWszUjg2RnhpR2RGTkk3ClFnK3RLdk1LbzVWYUZGVlhPYUFNR1ZQbnNpbHM1Ui9IbVRMMGtIYTcwb1dDK1dQSTdRSURBUUFCbzFNd1VUQWQKQmdOVkhRNEVGZ1FVZVhFS3ZuZFlJQTdWMEo4RHFDRXZYTkhOZGdvd0h3WURWUjBqQkJnd0ZvQVVlWEVLdm5kWQpJQTdWMEo4RHFDRXZYTkhOZGdvd0R3WURWUjBUQVFIL0JBVXdBd0VCL3pBTkJna3Foa2lHOXcwQkFRc0ZBQU9DCkFRRUFwTzhFMTZOWTJJRjZUSXJuUVE2alZzRDVSMVpERDNJVTM2bHZCS0J5RmFlS0ZNeGljamJqeDhjU1lRT3cKOUUrZkY0QlBiOHlmUXdCRVcyaUtJM3M1WnVCcUgyZlhreGc4SndkTEZnOGtPQ1JvMVBFbzlEbHROMy8zQzRrRgorNUhFUmV4QzRSUXBPY0xEenBQQmE3V1drZExKbFBVMXJ5Z2dkbzVVM1UvUENNNGltaWlLVlVCRCtYN0RvelRQCk9VTWZLWUlLR1cvVGpDcTYzck9WRFo4YlF0QmRoclNGTkd2aXhrQ2hxWTFyN1FTb1BCNlhURFhIUXk5MklCY0MKdFdPR25DT3ZzSWJKTG5ub3o0L0VXSUdBSE9TbE5sSndnV0tVV1FsZk1kK3luTnRwdE4zV0UvYjUvSHBaT0UyUQpJVEhqY05VME9XNTI2dUtuTmxCc1JHZS9YZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
       service:
         name: judge-k8s-webhook
         namespace: judge-test
@@ -96,7 +105,7 @@ metadata:
   namespace: judge-test
   name: witness-policy
 data:
-  witness-policy.json: | 
-    {"payload":"ewogICJleHBpcmVzIjogIjIwMjItMTItMTdUMjM6NTc6NDAtMDU6MDAiLAogICJzdGVwcyI6IHsKICAgICJidWlsZCI6IHsKICAgICAgIm5hbWUiOiAiYnVpbGQiLAogICAgICAiYXR0ZXN0YXRpb25zIjogWwogICAgICAgIHsKICAgICAgICAgICJ0eXBlIjogImh0dHBzOi8vd2l0bmVzcy50ZXN0aWZ5c2VjLmNvbS9hdHRlc3RhdGlvbnMvbWF0ZXJpYWwvdjAuMSIsCiAgICAgICAgICAicmVnb3BvbGljaWVzIjogW10KICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJ0eXBlIjogImh0dHBzOi8vd2l0bmVzcy50ZXN0aWZ5c2VjLmNvbS9hdHRlc3RhdGlvbnMvY29tbWFuZC1ydW4vdjAuMSIsCiAgICAgICAgICAicmVnb3BvbGljaWVzIjogWwogICAgICAgICAgICAgIHsKICAgICAgICAgICAgICAgICAgIm5hbWUiOiAidGVzdHBvbGljeSIsCiAgICAgICAgICAgICAgICAgICJtb2R1bGUiOiAiY0dGamEyRm5aU0IwWlhOMGNHOXNhV041Q2dwa1pXNTVXMjF6WjExN0NnbHBibkIxZEM1bGVHbDBZMjlrWlNBaFBTQXdDaUFnSUNCdGMyY2dPajBnSW01dmJpMTZaWEp2SUdWNGFYUWdZMjlrWlNJS2ZRb0taR1Z1ZVZ0dGMyZGRld29KYVc1d2RYUXVZMjFrV3pCZElDRTlJQ0ppWVhOb01pSUtJQ0FnSUcxelp5QTZQU0FpWW1GemFDQnViM1FnZFhObFpDSUtmUT09IgogICAgICAgICAgICAgIH1dCiAgICAgICAgfSwKICAgICAgICB7CiAgICAgICAgICAidHlwZSI6ICJodHRwczovL3dpdG5lc3MudGVzdGlmeXNlYy5jb20vYXR0ZXN0YXRpb25zL3Byb2R1Y3QvdjAuMSIsCiAgICAgICAgICAicmVnb3BvbGljaWVzIjogW10KICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJ0eXBlIjogImh0dHBzOi8vd2l0bmVzcy50ZXN0aWZ5c2VjLmNvbS9hdHRlc3RhdGlvbnMvb2NpL3YwLjEiLAogICAgICAgICAgInJlZ29wb2xpY2llcyI6IFtdCiAgICAgICAgfQogICAgICBdLAogICAgICAiZnVuY3Rpb25hcmllcyI6IFsKICAgICAgICB7CiAgICAgICAgICAicHVibGlja2V5aWQiOiAiOTI5ODVjNjU0N2U0NmFmMmQ4OWZiNDYxNTE4NzAwM2M3ZWVhNmU4MGNiNDgyN2U4YTBkODZiZTFiZmE3NWM0OCIKICAgICAgICB9CiAgICAgIF0KICAgIH0KICB9LAogICJwdWJsaWNrZXlzIjogewogICAgIjkyOTg1YzY1NDdlNDZhZjJkODlmYjQ2MTUxODcwMDNjN2VlYTZlODBjYjQ4MjdlOGEwZDg2YmUxYmZhNzVjNDgiOiB7CiAgICAgICJrZXlpZCI6ICI5Mjk4NWM2NTQ3ZTQ2YWYyZDg5ZmI0NjE1MTg3MDAzYzdlZWE2ZTgwY2I0ODI3ZThhMGQ4NmJlMWJmYTc1YzQ4IiwKICAgICAgImtleSI6ICJMUzB0TFMxQ1JVZEpUaUJRVlVKTVNVTWdTMFZaTFMwdExTMEtUVU52ZDBKUldVUkxNbFozUVhsRlFURjVVVWxYY0VWSlZqQTVkMDlyYTJ4VmRUVk5VbFZ6WXpKNldpOHZaVEkyZDFwYVYzbDFkVTQ0V0RBOUNpMHRMUzB0UlU1RUlGQlZRa3hKUXlCTFJWa3RMUzB0TFFvPSIKICAgIH0KICB9Cn0=","payloadType":"https://witness.testifysec.com/policy/v0.1","signatures":[{"keyid":"92985c6547e46af2d89fb4615187003c7eea6e80cb4827e8a0d86be1bfa75c48","sig":"gLBsPROxLQvWqz0H3w6s3o99aoyhsLwYSC4H5/SqELhZPokhTdg9xvUgeJKWdhbeNl6oQkD8kleUmByl4fFDCw=="}]}
+  witness-policy.json: |
+    {"payload":"ewogICJleHBpcmVzIjogIjIwMjctMTItMTdUMjM6NTc6NDAtMDU6MDAiLAogICJzdGVwcyI6IHsKICAgICJidWlsZCI6IHsKICAgICAgIm5hbWUiOiAiYnVpbGQiLAogICAgICAiYXR0ZXN0YXRpb25zIjogWwogICAgICAgIHsKICAgICAgICAgICJ0eXBlIjogImh0dHBzOi8vd2l0bmVzcy5kZXYvYXR0ZXN0YXRpb25zL21hdGVyaWFsL3YwLjEiLAogICAgICAgICAgInJlZ29wb2xpY2llcyI6IFtdCiAgICAgICAgfSwKICAgICAgICB7CiAgICAgICAgICAidHlwZSI6ICJodHRwczovL3dpdG5lc3MuZGV2L2F0dGVzdGF0aW9ucy9jb21tYW5kLXJ1bi92MC4xIiwKICAgICAgICAgICJyZWdvcG9saWNpZXMiOiBbXQogICAgICAgIH0sCiAgICAgICAgewogICAgICAgICAgInR5cGUiOiAiaHR0cHM6Ly93aXRuZXNzLmRldi9hdHRlc3RhdGlvbnMvcHJvZHVjdC92MC4xIiwKICAgICAgICAgICJyZWdvcG9saWNpZXMiOiBbXQogICAgICAgIH0sCiAgICAgICAgewogICAgICAgICAgInR5cGUiOiAiaHR0cHM6Ly93aXRuZXNzLmRldi9hdHRlc3RhdGlvbnMvazhzbWFuaWZlc3QvdjAuMiIsCiAgICAgICAgICAicmVnb3BvbGljaWVzIjogW10KICAgICAgICB9CiAgICAgIF0sCiAgICAgICJmdW5jdGlvbmFyaWVzIjogWwogICAgICAgIHsKICAgICAgICAgICJwdWJsaWNrZXlpZCI6ICJiMTQ4ODc5OGM5ZTM5YWMzZjAxOWNiNTIyM2E0YTU5NWRhNTU5NmE0NDhmZGZlYzExZTk0ZDU1Mjg1M2ZlOWY0IgogICAgICAgIH0KICAgICAgXQogICAgfQogIH0sCiAgInB1YmxpY2tleXMiOiB7CiAgICAiYjE0ODg3OThjOWUzOWFjM2YwMTljYjUyMjNhNGE1OTVkYTU1OTZhNDQ4ZmRmZWMxMWU5NGQ1NTI4NTNmZTlmNCI6IHsKICAgICAgImtleWlkIjogImIxNDg4Nzk4YzllMzlhYzNmMDE5Y2I1MjIzYTRhNTk1ZGE1NTk2YTQ0OGZkZmVjMTFlOTRkNTUyODUzZmU5ZjQiLAogICAgICAia2V5IjogIkxTMHRMUzFDUlVkSlRpQlFWVUpNU1VNZ1MwVlpMUzB0TFMwS1RVTnZkMEpSV1VSTE1sWjNRWGxGUVU1R01GQmFRakJtVTJ4bVluSlpaSGN3VFN0RFkxaHplRzVLU2xFM05FOVRTamxwZUV4a1VVUjNUMjg5Q2kwdExTMHRSVTVFSUZCVlFreEpReUJMUlZrdExTMHRMUW89IgogICAgfQogIH0KfQo=","payloadType":"https://witness.testifysec.com/policy/v0.1","signatures":[{"keyid":"b1488798c9e39ac3f019cb5223a4a595da5596a448fdfec11e94d552853fe9f4","sig":"Ja9K6Uim5r7GavkwXZzEvG2+O2YD51ZvkyepYayoYyPFeHovtBdPude6BtXMab5bll4wh0uOzQBDY7RT6rbyBg=="}]}
   public-key.pem.b64: |
-    LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQTF5UUlXcEVJVjA5d09ra2xVdTVNUlVzYzJ6Wi8vZTI2d1paV3l1dU44WDA9Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
+    LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQU5GMFBaQjBmU2xmYnJZZHcwTStDY1hzeG5KSlE3NE9TSjlpeExkUUR3T289Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
